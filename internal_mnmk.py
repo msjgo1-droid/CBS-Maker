@@ -14,6 +14,7 @@ from PIL import Image
 
 from xlimages import pictures
 from panels import crop_marker
+from vendors import clean
 
 
 def _s(v):
@@ -614,7 +615,7 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
         size = f"SIZE {'M' if gender == 'M' else 'S'}" + (f" /YY DIRECTION: {f['direction']}" if f.get('direction') else '')
         shrink = f"[SHRINKAGE]\nL : {f.get('shrink') or 5}%\nW : {f.get('shrink') or 5}%"
         block = dict(date=None, width=f.get('width'), style=None, marker_y=f.get('marker_y'), marker_in=f.get('inch'),
-                     fab=head.replace('\n', ' ')[:120], eff=f.get('eff'), size=size, shrink=shrink,
+                     fab=clean(head)[:120], eff=f.get('eff'), size=size, shrink=shrink,
                      gqty=f.get('gqty'), pqty=f.get('pqty'), image=marker_png)
         out.append(dict(title=title, block=block, fields=f, ok=ok, header=head, _hcol=hcol, _line=ln, _row=p['row'],
                         line=(ln['item'] or ln['detail']) if ln else None))

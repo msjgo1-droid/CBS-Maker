@@ -532,8 +532,9 @@ def add_row(ws, ln, c, sections):
     for k in ('component', 'material', 'supplier', 'uom', 'comments', 'placement', 'width'):
         if c.get(k):
             ws.cell(at, c[k]).value = None
-    ws.cell(at, 1).value = ln['detail'] or ln['item']
-    ws.cell(at, c['material']).value = ln['detail']
+    from vendors import clean                     # no vendor names / cost notes in the buyer file
+    ws.cell(at, 1).value = clean(ln['detail'] or ln['item']) or clean(ln['item']) or ln['cat']
+    ws.cell(at, c['material']).value = clean(ln['detail'])
     if c.get('uom'):
         ws.cell(at, c['uom']).value = ws.cell(last, c['uom']).value
     if c.get('freight'):

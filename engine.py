@@ -399,6 +399,29 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
             if k in f and v not in (None, ''):
                 p.cell(*f[k]).value = (f'{v}"' if k == 'width' and str(v).replace('.', '').isdigit() else v)
     rep['panels'] = sync_panels(out, mains, info, rep['warnings'])
+    # last guard: no vendor names / mill cost / offer / MCQ in the fabric detail of any MNMK sheet
+    from vendors import clean as _clean
+    _an = lambda x: re.sub(r'[\W_]', '', x or '').lower()
+    from vendors import clean_vendor as _cv
+    for s_ in mains:                                   # component / material names: no vendor names
+        hr = next((c.row for c in s_['A'][:30] if str(c.value or '').strip() == 'Component'), None)
+        names = {'component', 'material', 'legacy material name', 'costing comments', 'development comments', 'placement'}
+        cols_ = [c.column for c in s_[hr] if str(c.value or '').strip().lower() in names] if hr else [1]
+        for r_ in range(1, s_.max_row + 1):
+            for c_ in cols_:
+                v = s_.cell(r_, c_).value
+                if isinstance(v, str) and not v.startswith('=') and _cv(v) != v:
+                    s_.cell(r_, c_).value = _cv(v)
+    for s_ in out.worksheets:
+        if not is_panel_sheet(s_):
+            continue
+        for row in s_.iter_rows(min_row=1, max_row=min(s_.max_row, 300)):
+            for cell in row:
+                v = cell.value
+                if isinstance(v, str) and not v.startswith('='):
+                    cv = _clean(v, multiline=True)
+                    if _an(cv) != _an(v):
+                        cell.value = cv
     for x in (locals().get('im') or []):
         hw = (x.get('fields') or {}).get('_hdr_width')
         if hw and x['title'] in out.sheetnames:
