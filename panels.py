@@ -224,6 +224,22 @@ def _crop_by_cad_grey(a):
     return (gx0+cols.min(), start, gx0+cols.max(), end)
 
 
+def _hues(a, box):
+    """Different hues in the box (marker pieces: many; red '54"' on the yellow width cell: 2)."""
+    x0, y0, x1, y1 = box
+    r = a[y0:y1 + 1, x0:x1 + 1].reshape(-1, 3).astype(int)
+    mx, mn = r.max(1), r.min(1)
+    sat = r[(mx - mn > 60) & (mx > 60)]
+    if len(sat) < 30:
+        return 0
+    from colorsys import rgb_to_hsv
+    import numpy as _np
+    idx = _np.linspace(0, len(sat) - 1, min(len(sat), 3000)).astype(int)
+    h = [int(rgb_to_hsv(*(sat[i] / 255.0))[0] * 12) % 12 for i in idx]
+    cnt = _np.bincount(h, minlength=12)
+    return int((cnt >= 0.02 * len(idx)).sum())
+
+
 def crop_marker(data, pad=3):
     """Crop a CAD screenshot down to the marker only."""
     im = Image.open(io.BytesIO(data)).convert('RGB')
@@ -248,7 +264,14 @@ def crop_marker(data, pad=3):
         if pb and (inside or (abs(pb[1] - box[1]) <= 15 and abs(pb[3] - box[3]) <= 15)) and \
                 (pb[0] < box[0] - 10 or pb[2] > box[2] + 10 or pb[1] < box[1] - 10 or pb[3] > box[3] + 10):
             box = (min(box[0], pb[0]), min(box[1], pb[1]), max(box[2], pb[2]), max(box[3], pb[3]))
-    if box is None:
+    small = box is not None and (box[2] - box[0] + 1) * (box[3] - box[1] + 1) < 0.05 * a.shape[0] * a.shape[1]
+    if small:
+        gb = _crop_by_cad_grey(a)
+        if gb is not None and _colours(a, gb) >= 6 and _hues(a, gb) >= _hues(a, box) + 3:
+            box = gb          # the small box was the yellow width cell, the strip of pieces is the marker
+    if box is None or _colours(a, box) < 6 or _hues(a, box) < 3:
+        # nothing found, or only a small plain box (the yellow width cell): narrow marker strip above the
+        # grey empty part of the CAD window (BK pocket / zipper garage)
         gb = _crop_by_cad_grey(a)
         if gb is not None and _colours(a, gb) >= 6:
             box = gb

@@ -238,6 +238,15 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
     for ws in mains:
         b = info['blocks'][bmap[ws.title]]
         blk = read_internal_block(wsv, b['r0'], b['r1'], wf.worksheets[0])
+        if b.get('fob_cell'):
+            fv = wf.worksheets[0][b['fob_cell']].value
+            if isinstance(fv, str) and fv.startswith('='):
+                # FOB formula with a typed amount (=SUM(P4:P40)+0.05): in the internal FOB, nowhere in the rows
+                ks = re.findall(r'(?<![A-Z$\d.])([+-]\s*\d+(?:\.\d+)?)(?![\d.]*\s*[*/])', fv.replace('=', '', 1))
+                ks = [k for k in ks if float(k.replace(' ', '')) != 0]
+                if ks:
+                    rep['warnings'].append(W('fob_const', sheet=ws.title, cell=b['fob_cell'], formula=fv,
+                                             amount=', '.join(k.replace(' ', '') for k in ks)))
         for u in blk.get('nocif') or []:
             rep['warnings'].append(W('ttl_nocif', sheet=ws.title, row=u['row'], detail=u['detail'], cif=u['cif'],
                                      ttl=u['ttl'], ttl_cif=u['ttl_cif']))
@@ -619,6 +628,13 @@ def sync_panels(out, mains, info, warnings):
             # 'SELF' sheet <-> the Shell 1 / first Body fabric row of S28 templates
             body = [r for r in rows if r['net'] and r['sec'] == 'body']
             by_name = [r for r in body if 'shell' in r['comp'].lower()] or body[:1]
+        if not by_name and not by_code:
+            # spelling of the internal item ('fusible Interling') vs the template ('Fusible Interlining'):
+            # words of 5+ letters agree on their first 6
+            tw = [w[:6] for w in re.findall(r'[a-z]{5,}', re.sub(r'\(.*?\)', '', p.title).lower())]
+            if tw:
+                by_name = [r for r in rows if r['net'] and
+                           all(any(cw.startswith(w) for cw in re.findall(r'[a-z]{5,}', r['comp'].lower())) for w in tw)]
         both = [r for r in by_code if r in by_name]
         cand = both or (by_code if len({r['comp'].lower() for r in by_code}) == 1 else []) or by_name or by_code
         vt = variant_of(p.title)

@@ -540,6 +540,13 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
                    and _is_marker_pic(p)], key=lambda p: (p['col'], p['row']))
     if not pics:
         return []
+    # copies of the same MNMK pasted again next to an older block below (row 41+) -> the active block's
+    # pictures only (they decide the sheets; the copies only made 'Body (2)')
+    last = max((l['row'] for l in lines if l.get('row')), default=None)
+    if last:
+        mine = [p for p in pics if p['row'] + 1 <= last]
+        if mine:
+            pics = mine
     # fabric headers above the MNMK pictures: row 1, or row 2 when row 1 holds only a note
     # ('6/29) Loss 5% / Profits 8% / OH 8% applied' in Q1, fabrics in R2 / Z2 / AI2 ...)
     headers = {}
@@ -584,6 +591,18 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
             ln = near[0] if near else None
         if ln is None and len(fabrics) == 1:
             ln = fabrics[0]
+        hcols = sorted(c for c in headers if isinstance(c, int))
+        if ln is None and hcol in hcols and len(hcols) == len(fabrics):
+            # one header per fabric line, in the same order (R=Body, S=Contrast 1, T=Contrast 2, U=Interlining)
+            ln = fabrics[hcols.index(hcol)]
+        # cuttable width: the header's own width ('... 105g/sqm, 54"') wins over a misread (94 for a red 54)
+        if f.get('width') and _t:
+            hw = {int(x) for x in re.findall(r'(\d{2,3})\s*(?:"|”|\'\')', head)}
+            ow = int(f['width'].rstrip('"'))
+            if hw and ow not in hw:
+                alt = [int(v) for v, n in _gvotes(_t, 'width').most_common() if v.isdigit() and int(v) in hw]
+                if alt:
+                    f['width'] = f'{alt[0]}"'
         if ln is not None and f.get('yy') and not _yy_fits(ln, f['yy']):
             # picture placed under another fabric's header (Self + CF facing pasted side by side in col R):
             # its own YY (0.034) names the fabric line it belongs to
