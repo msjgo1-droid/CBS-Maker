@@ -178,6 +178,8 @@ def ocr_text(png):
     try:
         txt = pytesseract.image_to_string(im.resize((im.width * 2, im.height * 2)))
         txt += _qty_boxes(pytesseract, im)
+        if '@@LN@@' not in txt:
+            txt += _len_below_width(pytesseract, Image.open(io.BytesIO(png)).convert('RGB'))
 
         def need():
             f = parse_fields(txt)
@@ -222,6 +224,40 @@ def ocr_text(png):
         return None
 
 
+def _len_below_width(pytesseract, im):
+    """TOTAL MARKER LENGTH is the row right under the yellow CUTTABLE WIDTH cell: read that strip on its own
+    when the label itself is not found ('Page 1' watermark over the label)."""
+    import numpy as np
+    try:
+        rgb = np.asarray(im.convert('RGB')).astype(int)
+    except Exception:
+        return ''
+    yel = (rgb[..., 0] > 200) & (rgb[..., 1] > 200) & (rgb[..., 2] < 90)
+    ys, xs = np.where(yel)
+    if len(ys) < 50:
+        return ''
+    # the yellow cell = rows/cols where yellow is dense
+    rows = np.where(yel.sum(1) > 0.5 * (xs.max() - xs.min() + 1))[0]
+    if not len(rows):
+        return ''
+    y0, y1 = rows.min(), rows.max()
+    x0, x1 = xs.min(), xs.max()
+    h = y1 - y0 + 1
+    g = im.convert('L')
+    out = ''
+    for top, bot in ((y1 + 2, y1 + 2 + int(1.4 * h)), (y1 + 1, y1 + 1 + 2 * h)):
+        c = g.crop((x0, top, x1 + 1, min(g.height, bot)))
+        for S in (4, 6):
+            t = pytesseract.image_to_string(c.resize((c.width * S, c.height * S), Image.LANCZOS),
+                                            config='--psm 7 -c tessedit_char_whitelist=0123456789.YIN')
+            m = re.search(r'(\d{1,2})\D{0,4}?(\d{1,2}\.\d{1,3})', t)
+            if m:
+                out += f'\n@@LN@@ {m.group(1)} {m.group(2)}'
+        if out:
+            break
+    return out
+
+
 def _qty_boxes(pytesseract, im, S=3):
     """MNMK table row 'GARMENT Q'TY | 2 | 0.164 | Panel Q'ty | 14': read that row on its own (table lines removed)
     plus the sparse-text tokens on the same row; integer left of the yy = garments, right of it = panels."""
@@ -238,12 +274,17 @@ def _qty_boxes(pytesseract, im, S=3):
             a = np.asarray(band).copy()
             a[:, (a < 100).mean(axis=0) > 0.6] = 255
             a[(a < 100).mean(axis=1) > 0.5, :] = 255
-            for psm in (6, 7):
-                t = pytesseract.image_to_string(Image.fromarray(a), config=f'--psm {psm}')
-                m = re.search(r'(\d{1,2})\s*[|\]\[]?\s*Y\b\W*(\d{1,2}\.\d{1,3})', t)
+            for psm, cfg in ((6, ''), (7, ''), (7, ' -c tessedit_char_whitelist=0123456789.YIN')):
+                # 'Y' printed like 'T' in some sheets ('5 T 27.47 IN'); digits-only read as the last try
+                t = pytesseract.image_to_string(Image.fromarray(a), config=f'--psm {psm}{cfg}')
+                t = re.sub(r'(?i)total|marker|length', ' ', t)
+                m = re.search(r'(\d{1,2})\s*[|\]\[]?\s*[YT¥V]?\b\W*(\d{1,2}\.\d{1,3})', t)
                 if m:
                     out += f'\n@@LN@@ {m.group(1)} {m.group(2)}'
+                    break
             break
+    if '@@LN@@' not in out:
+        out += _len_below_width(pytesseract, im)
     for w, x, y, ww, h in words:
         if not re.search(r'GARM', w, re.I):
             continue
@@ -364,6 +405,13 @@ def parse_fields(text):
     # table cells read one by one (grid) - fills what the whole-picture read did not find
     from collections import Counter
     gw, ge, gg, gp, gy, gl = (_gvotes(t, k) for k in ('width', 'eff', 'gq', 'pq', 'yy', 'len'))
+    if gy and out.get('yy') is not None:
+        top, n = gy.most_common(1)[0]
+        try:
+            if n >= 5 and str(out['yy']) not in gy and abs(float(top) - out['yy']) > 0.002:
+                out['yy'] = float(top)      # 'BINDING 0.018' beside the cell was read as the YY (0.015)
+        except ValueError:
+            pass
     # cuttable width is 30"..200" and must be read more than once ('54"' in red read as 04 / 34)
     gw = Counter({k: v for k, v in gw.items() if k.isdigit() and 30 <= int(k) <= 200 and v >= 2})
     if out['width'] and not 30 <= int(out['width'].rstrip('"')) <= 200:
@@ -411,6 +459,11 @@ def parse_fields(text):
     if gl:
         lens = [tuple(v.split()) for v, _ in gl.most_common()]
         lens = [(y, i) for y, i in lens if int(y) <= 40 and 0 <= float(i) < 36] or None
+    # TOTAL MARKER row read on its own (@@LN@@ 5 27.47) also gives the inches
+    ln_rows = [(y, i) for y, i in re.findall(r'@@LN@@ (\d{1,2}) (\d{1,2}\.\d{1,3})', t or '')
+               if int(y) <= 40 and 0 <= float(i) < 36]
+    if ln_rows:
+        lens = ln_rows + [x for x in (lens or []) if x not in ln_rows]
     if lens:
         base = list(out.get('inch_cands') or ([out['inch']] if out['inch'] is not None else []))
         out['inch_cands'] = base + [float(i) for _, i in lens if float(i) not in base]
@@ -437,14 +490,21 @@ def marker_solutions(f, yy_hint=None):
     inches = f.get('inch_cands') or ([f['inch']] if f.get('inch') is not None else [])
     if not (yy and inches):
         return []
-    qtys = [f['gqty']] if f.get('gqty') else range(1, 121)
-    sols = []
-    for inch in inches:
-        for q in qtys:
-            y = round(yy * q - inch / 36)
-            if y >= 0:
-                sols.append((abs((y + inch / 36) / q - yy) / yy, q, y, inch))
-    sols = [x for x in sols if x[0] < 0.03]
+    def _sols(qtys):
+        out = []
+        for inch in inches:
+            for q in qtys:
+                y = round(yy * q - inch / 36)
+                if y >= 0:
+                    out.append((abs((y + inch / 36) / q - yy) / yy, q, y, inch))
+        return [x for x in out if x[0] < 0.03]
+    sols = _sols([f['gqty']] if f.get('gqty') else range(1, 121))
+    far = lambda q: all(abs((f['marker_y_read'] + i / 36) / q - yy) / yy > 0.25 for i in inches)
+    if not sols and f.get('gqty') and f.get('marker_y_read') is not None and yy >= 0.1 and far(f['gqty']):
+        # garment count misread (red '8' read as 3) but the marker length was read: the length decides
+        sols = [x for x in _sols(range(1, 121)) if x[2] == f['marker_y_read']]
+        if sols:
+            f['gqty'] = None
     if f.get('yards_cands') and any(x[2] in f['yards_cands'] for x in sols):
         sols = [x for x in sols if x[2] in f['yards_cands']]       # yards digit read (maybe several readings)
     if f.get('gqty_cands') and not f.get('gqty') and any(x[1] in f['gqty_cands'] for x in sols):
@@ -603,7 +663,11 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
                 alt = [int(v) for v, n in _gvotes(_t, 'width').most_common() if v.isdigit() and int(v) in hw]
                 if alt:
                     f['width'] = f'{alt[0]}"'
-        if ln is not None and f.get('yy') and not _yy_fits(ln, f['yy']):
+        shared = any(q is not p and max((c for c in headers if c <= q['col'] + 1), default=None) == hcol
+                     for q in pics)
+        if ln is not None and f.get('yy') and shared and not _yy_fits(ln, f['yy']):
+            # only when two pictures sit under the same header (Self + CF facing pasted together); a picture alone
+            # under its own fabric header keeps that fabric even if its YY was misread (0.015 for 0.203)
             # picture placed under another fabric's header (Self + CF facing pasted side by side in col R):
             # its own YY (0.034) names the fabric line it belongs to
             alt = [l for l in fabrics if l is not ln and _yy_fits(l, f['yy'])]

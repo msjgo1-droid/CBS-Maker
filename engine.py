@@ -60,9 +60,8 @@ def default_block_map(info, main_titles):
         # -> the buyer CBS goes out with the colorway whose internal margin rate is the highest
         #    ((open FOB - internal Net) / open FOB); open price breaks a tie / stands in when Net is unreadable
         # (stage header is written differently between blocks - 'GTM2/P1/S28' vs 'P1/S28' - so same date is enough)
-        same = [x for x in blocks if x['heather'] == b['heather'] and x.get('date_hdr') == b.get('date_hdr')
-                and 'COLORWAY' in str(x.get('option') or '').upper()]
-        if len(same) > 1 and len({str(x.get('option')) for x in same}) > 1 and all(x.get('fob') for x in same):
+        same = colorway_group(dict(blocks=blocks), b)
+        if len(same) > 1 and all(x.get('fob') for x in same):
             if all(x.get('margin') is not None for x in same):
                 return max(same, key=lambda x: (round(x['margin'], 6), x['fob']))
             return max(same, key=lambda x: x['fob'])
@@ -93,12 +92,27 @@ def colorway_name(b):
 
 
 def colorway_group(info, b):
-    """Blocks of the same date and solid/heather kind that are COLORWAY options of b (top first)."""
-    same = [x for x in info['blocks'] if x['heather'] == b['heather'] and x.get('date_hdr') == b.get('date_hdr')
-            and 'COLORWAY' in str(x.get('option') or '').upper()]
+    """COLORWAY options of b (top first): blocks of the same date, or - when only the top block got the new
+    date - the COLORWAY blocks right below it in the same tab with the same stage (P5) and another colorway
+    (BLACK 12/9 + Quarry Grey / Supermoon Grey 11/11). Stops at a colorway seen before (= older stage)."""
+    blocks = info['blocks']
+    iscw = lambda x: 'COLORWAY' in str(x.get('option') or '').upper()
+    if not iscw(b):
+        return [b]
+    same = [x for x in blocks if x['heather'] == b['heather'] and x.get('date_hdr') == b.get('date_hdr') and iscw(x)]
     if len(same) > 1 and len({str(x.get('option')) for x in same}) > 1:
         return same
-    return [b]
+    stg = lambda x: set(re.findall(r'\bP\d+\b', str(x.get('stage_hdr') or '').upper()))
+    grp, names = [b], {colorway_name(b).lower()}
+    for x in sorted((x for x in blocks if x['idx'] > b['idx']), key=lambda x: x['idx']):
+        n = colorway_name(x).lower()
+        if not iscw(x) or x['heather'] != b['heather'] or n in names or (stg(b) and stg(x) and stg(b) != stg(x)):
+            break
+        if x.get('date_hdr') and b.get('date_hdr') and x['date_hdr'] > b['date_hdr']:
+            break
+        grp.append(x)
+        names.add(n)
+    return grp
 
 
 def colorways_differ(wv, wf, group):
