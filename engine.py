@@ -753,7 +753,7 @@ def process_style(files, today=None, **opts):
         rep['warnings'].append(W('cif_err', err=f'{type(ex).__name__}: {ex}'))
     for m in marks:
         if m['note_ref'] and m['note_ref'] not in cells:
-            cells[m['note_ref']] = ('t', m['note'], None)
+            cells[m['note_ref']] = ('r', ('', m['note'], None, None), None)
         if m['empty']:
             cells.setdefault(m['ref'], ('t', '', None))
     if cells:

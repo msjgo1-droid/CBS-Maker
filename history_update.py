@@ -74,7 +74,8 @@ def compare(wv, ws_cur, cur_blk, heather):
             x, y = va[k], vb[k]
             if x is None and y is None:
                 continue
-            if x is None or y is None or round(x, 4) != round(y, 4):
+            # 1.76354 vs 1.76359 is not a change (shows 1.7635 / 1.7636 only by rounding)
+            if x is None or y is None or abs(x - y) > 0.00005 + 1e-9:
                 arrow = '↑' if (x or 0) > (y or 0) else '↓'
                 ch[k[0]].append(f'{lab} {_fmt(y, money)}→{_fmt(x, money)}{arrow}')
         if ch['i']:
@@ -188,7 +189,7 @@ def update(data, name, today=None):
         rep['warnings'].append(f'CIF check: {e}')
     for mk in marks:
         if mk['note_ref'] and mk['note_ref'] not in cells:
-            cells[mk['note_ref']] = ('t', mk['note'], None)
+            cells[mk['note_ref']] = ('r', ('', mk['note'], None, None), None)
         if mk['empty']:
             cells.setdefault(mk['ref'], ('t', '', None))
     if cells:

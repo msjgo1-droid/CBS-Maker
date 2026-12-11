@@ -346,7 +346,8 @@ def set_cells(data, values, sheet_index=0):
             rpr = '<rPr>' + (f'<sz val="{sz}"/>' if sz else '') + '<color rgb="FFFF0000"/>' + \
                 (f'<rFont val="{_esc(fname)}"/>' if fname else '') + '</rPr>'
             rpr0 = '<rPr>' + (f'<sz val="{sz}"/>' if sz else '') + (f'<rFont val="{_esc(fname)}"/>' if fname else '') + '</rPr>'
-            runs = (f'<r>{rpr0}<t xml:space="preserve">{_esc(old_t)}</t></r>' if old_t else '') + \
+            # the user's own text: a run without its own font -> keeps the cell's font exactly (red, bold, size)
+            runs = (f'<r><t xml:space="preserve">{_esc(old_t)}</t></r>' if old_t else '') + \
                 f'<r>{rpr}<t xml:space="preserve">{_esc(new_t)}</t></r>'
             cell = f'<c r="{ref}"{{s}} t="inlineStr"><is>{runs}</is></c>'
         else:

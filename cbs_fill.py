@@ -629,17 +629,25 @@ def _line_key(l):
 
 
 def match_prev_lines(cur, prev):
-    """{cur_index: prev_index} by material code, then item/detail name."""
+    """{cur_index: prev_index}: material code AND name first (TISSUE and ANTI-MILDEW SHEET share P-4074),
+    then code alone, then item/detail name."""
     out, used = {}, set()
-    for i, l in enumerate(cur):
-        k = _line_key(l)
-        j = next((j for j, p in enumerate(prev) if j not in used and k and k & _line_key(p)), None)
-        if j is None:
-            n = _norm(l['detail']) or _norm(l['item'])
-            j = next((j for j, p in enumerate(prev) if j not in used and n and n in (_norm(p['detail']), _norm(p['item']))), None)
-        if j is not None:
-            out[i] = j
-            used.add(j)
+    nm = lambda l: _norm(l['detail']) or _norm(l['item'])
+    passes = (
+        lambda l, p: _line_key(l) and _line_key(l) & _line_key(p) and nm(l) and nm(l) == nm(p),
+        lambda l, p: _line_key(l) and _line_key(l) & _line_key(p) and
+        not any(nm(q) == nm(l) for q in prev if q is not p),
+        lambda l, p: nm(l) and nm(l) in (_norm(p['detail']), _norm(p['item'])),
+        lambda l, p: _line_key(l) and _line_key(l) & _line_key(p),
+    )
+    for test in passes:
+        for i, l in enumerate(cur):
+            if i in out:
+                continue
+            j = next((j for j, p in enumerate(prev) if j not in used and test(l, p)), None)
+            if j is not None:
+                out[i] = j
+                used.add(j)
     return out
 
 
