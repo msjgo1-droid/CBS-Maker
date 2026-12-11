@@ -212,6 +212,21 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
             for k, t in enumerate(prev_mains[1:], 1):
                 copy_sheet(src, out, t, out.worksheets.index(src) + k)
             mains = [s for s in out.worksheets if is_main_sheet(s)]
+    # FlyLux: the internal has a Solid and a Heather block of the same stage but the buyer template has one
+    # main sheet -> make 'Solid' and 'Heather' from it (same as the FlyLux templates that come with both)
+    if len(mains) == 1 and not block_map and variant_of(mains[0].title) is None:
+        act0 = next((b for b in info['blocks'] if b['idx'] in info['active']), None)
+        if act0 is not None:
+            sib = [b for b in info['blocks'] if b.get('date_hdr') == act0.get('date_hdr')]
+            sol = next((b for b in sib if not b['heather']), None)
+            hea = next((b for b in sib if b['heather']), None)
+            if sol and hea:
+                src = mains[0]
+                src.title = 'Solid'
+                copy_sheet(src, out, 'Heather', out.worksheets.index(src) + 1)
+                mains = [s for s in out.worksheets if is_main_sheet(s)]
+                block_map = {'Solid': sol['idx'], 'Heather': hea['idx']}
+                rep['warnings'].append(W('solid_heather'))
     # same stage, colorways with different materials (logo code per colour ...) -> every colorway gets its own
     # main sheet, like Solid / Heather of FlyLux; detail (panel) sheets stay shared (same YY)
     if len(mains) == 1 and not block_map and variant_of(mains[0].title) is None and \
@@ -295,8 +310,9 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
                 keep_previous(blk, pblk, k)          # changes the BUYER side only — the internal file is never touched
                 rep['basis'][ws.title] = dict(prev_tab=pv[1], kept={str(i): f for i, f in k.items()})
         res = fill_sheet(ws, blk, variant_of(ws.title), (manual or {}).get(ws.title), prev_splits=psplit)
-        if b['fob'] is not None and res.get('excluded') and abs(calc_fob(ws)[0] - b['fob']) > 0.01:
-            # leaving the small interlining out would break the ±$0.01 rule -> put it in
+        if b['fob'] is not None and res.get('excluded') and abs(calc_fob(ws)[0] - b['fob']) > 0.001:
+            # interlining left out makes the FOB differ from the internal (even $0.004) -> put it in, so every
+            # sheet (Solid and Heather alike) matches the internal open FOB
             res = fill_sheet(ws, blk, variant_of(ws.title), (manual or {}).get(ws.title), prev_splits=psplit,
                              include_minor=True)
         format_fob(ws)
