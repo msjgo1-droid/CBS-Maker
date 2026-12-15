@@ -344,7 +344,14 @@ def fill_sheet(ws, blk, variant=None, manual=None, add_missing=True, prev_splits
         if inactive_row(ws, r, c, variant) or (other and f'({other})' in comp.lower()) or r in manual:
             continue
         mc = codes(material_text(ws, r, c))
-        ln = next((l for l in lines if not l['used'] and mc and code_overlap(_line_codes(l), mc)), None)
+        cands = [l for l in lines if not l['used'] and mc and code_overlap(_line_codes(l), mc)]
+        if len(cands) > 1:
+            # two internal lines with the same code (TISSUE and ANTI-MILDEW SHEET both P-4074): the one whose
+            # name is in the buyer row ('Anti-Mildew sheet ... Silica Pack') takes it
+            txt = set(re.findall(r'[a-z]{4,}', (comp + ' ' + str(material_text(ws, r, c))).lower()))
+            sc = lambda l: len(set(re.findall(r'[a-z]{4,}', (l['detail'] + ' ' + (l['item'] or '')).lower())) & txt)
+            cands.sort(key=lambda l: -sc(l))
+        ln = cands[0] if cands else None
         if ln:
             ln['used'] = True
             pre[r] = ln

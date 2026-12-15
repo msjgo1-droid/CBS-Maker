@@ -405,6 +405,12 @@ def parse_fields(text):
     # table cells read one by one (grid) - fills what the whole-picture read did not find
     from collections import Counter
     gw, ge, gg, gp, gy, gl = (_gvotes(t, k) for k in ('width', 'eff', 'gq', 'pq', 'yy', 'len'))
+    _pl = lambda v: re.fullmatch(r'\d{2}\.\d{1,2}', v) and 35 <= float(v) <= 99.5
+    gpl = Counter({k: n for k, n in ge.items() if _pl(k)}) if ge else None
+    if gpl and len(gpl) > 1:
+        (v1, n1), (v2, n2) = gpl.most_common(2)
+        if n2 >= 0.5 * n1 and v1 != v2:
+            out['eff_unsure'] = f'{v1} / {v2}'          # 89.57 read as 83.57 and 63.57 alike -> check
     if gy and out.get('yy') is not None:
         top, n = gy.most_common(1)[0]
         try:
@@ -455,6 +461,12 @@ def parse_fields(text):
             [int(v) for v, _ in gg.most_common() if int(v) > 0 and int(v) != out['gqty']]
         if not out['gqty'] and gg.most_common(1)[0][1] >= 3:
             out['gqty'] = int(gg.most_common(1)[0][0])
+        elif out['gqty']:
+            # whole-row read once ('2' for a red 40) vs the cell read 12 times as 40: decided at the end by
+            # which one fits TOTAL MARKER LENGTH / YY
+            top, n = gg.most_common(1)[0]
+            if int(top) != out['gqty'] and n >= 5 and n >= 2 * (gg.get(str(out['gqty']), 0) + 1):
+                out['_gq_alt'] = int(top)
     lens = None
     if gl:
         lens = [tuple(v.split()) for v, _ in gl.most_common()]
@@ -462,8 +474,13 @@ def parse_fields(text):
     # TOTAL MARKER row read on its own (@@LN@@ 5 27.47) also gives the inches
     ln_rows = [(y, i) for y, i in re.findall(r'@@LN@@ (\d{1,2}) (\d{1,2}\.\d{1,3})', t or '')
                if int(y) <= 40 and 0 <= float(i) < 36]
+    # the plain text line '5 Y 10.40 IN' (with the Y and IN read) beats grid cells that lost the 5 ('2 10.40')
+    ln_rows += [(y, i) for y, i in re.findall(r'(?m)^\s*(\d{1,2})\s*Y\s+(\d{1,2}\.\d{1,3})\s*IN\b', t or '')
+                if int(y) <= 40 and 0 <= float(i) < 36 and (y, i) not in ln_rows]
     if ln_rows:
         lens = ln_rows + [x for x in (lens or []) if x not in ln_rows]
+        if out.get('marker_y_read') is None:
+            out['marker_y_read'] = int(ln_rows[0][0])
     if lens:
         base = list(out.get('inch_cands') or ([out['inch']] if out['inch'] is not None else []))
         out['inch_cands'] = base + [float(i) for _, i in lens if float(i) not in base]
@@ -472,6 +489,12 @@ def parse_fields(text):
             out['yards_cands'] = sorted({int(y) for y, _ in lens})
             if out['marker_y_read'] is None and len(out['yards_cands']) == 1:
                 out['marker_y_read'] = out['yards_cands'][0]
+    if out.get('_gq_alt') and out.get('yy') and out.get('marker_y_read') is not None and out.get('inch') is not None:
+        L = out['marker_y_read'] + out['inch'] / 36
+        err = lambda q: abs(L / q - out['yy']) / out['yy']
+        if err(out['_gq_alt']) < 0.05 and err(out['_gq_alt']) < err(out['gqty']):
+            out['gqty'] = out['_gq_alt']
+    out.pop('_gq_alt', None)
     up = t.upper()
     if 'RANDOM' in up:
         out['direction'] = '2 WAY RANDOM / 1PC 1 WAY'
@@ -581,7 +604,7 @@ def _yy_fits(l, y):
     return any(v and abs(v - y) <= 0.01 * v + 0.0015 for v in vals)
 
 
-def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=None, other_tabs=True):
+def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=None, other_tabs=True, top_row=1):
     """Return [{title, block, fields, ok, tab}] — block has the keys panels.build_from_mnmk expects.
     MNMK pictures sit right of the costing, top rows. When the current tab has none, the newest
     other tab that has them is used (rep shows which tab)."""
@@ -596,8 +619,9 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
                     x['tab'] = wb.worksheets[i].title if i != cur else None
                 return res
         return []
-    pics = sorted([p for p in pictures(internal_bytes, sheet_index) if p['col'] >= 16 and p['row'] <= 60
-                   and _is_marker_pic(p)], key=lambda p: (p['col'], p['row']))
+    # top_row: header row of the block (1 for the top block; 47 for the Heather block of FlyLux)
+    pics = sorted([p for p in pictures(internal_bytes, sheet_index) if p['col'] >= 16 and
+                   top_row - 1 <= p['row'] <= top_row + 59 and _is_marker_pic(p)], key=lambda p: (p['col'], p['row']))
     if not pics:
         return []
     # copies of the same MNMK pasted again next to an older block below (row 41+) -> the active block's
@@ -610,7 +634,7 @@ def read_internal_mnmk(internal_bytes, ws_values, lines, gender, sheet_index=Non
     # fabric headers above the MNMK pictures: row 1, or row 2 when row 1 holds only a note
     # ('6/29) Loss 5% / Profits 8% / OH 8% applied' in Q1, fabrics in R2 / Z2 / AI2 ...)
     headers = {}
-    for r_ in (1, 2):
+    for r_ in (top_row, top_row + 1):
         for c in ws_values[r_]:
             v = _s(c.value)
             if c.column >= 17 and v and c.column not in headers and \

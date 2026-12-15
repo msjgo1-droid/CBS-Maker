@@ -177,6 +177,15 @@ WARN = {
     'from_internal': ('이전 제출본·MNMK 파일이 없어 Internal 우측 MNMK 사진 {n}장으로 원단 시트를 만들었어요 — 사진에서 읽은 값(폭·효율·Q\'ty)을 확인해 주세요',
                       'No previous submission / MNMK file — {n} fabric sheets built from the MNMK pictures on the right of the internal; please check the values read from the pictures',
                       'Không có bản nộp trước / file MNMK — đã tạo {n} sheet vải từ ảnh MNMK bên phải CBS nội bộ; hãy kiểm tra các giá trị đọc từ ảnh'),
+    'variant_diff': ('내부 CBS {row_a}행 / {row_b}행 [{item}]: 같은 자재인데 블록마다 값이 달라요 ({diff}) — 한쪽 블록만 업데이트된 건 아닌지 확인해주세요 (바이어 CBS는 각 블록 값 그대로 들어가요)',
+                     'Internal rows {row_a} / {row_b} [{item}]: same item, different value per block ({diff}) — check one block was not left out of an update (buyer CBS follows each block)',
+                     'CBS nội bộ dòng {row_a} / {row_b} [{item}]: cùng vật tư nhưng mỗi block khác giá trị ({diff}) — kiểm tra có block nào chưa cập nhật'),
+    'eff_check': ('[{sheet}] MNMK 효율 숫자가 흐려서 {vals} 중 확실하지 않아요 — 사진 보고 Efficiency 확인해주세요',
+                  '[{sheet}] MNMK efficiency unclear ({vals}) — please check it against the picture',
+                  '[{sheet}] Hiệu suất MNMK không rõ ({vals}) — hãy kiểm tra theo ảnh'),
+    'heather_sheet': ('[{sheet}] Heather 원단 요척이 Solid와 달라서(Solid {yy_s} / Heather {yy_h}) Heather 블록의 MNMK로 시트를 따로 만들었어요',
+                      '[{sheet}] Heather YY differs from Solid ({yy_s} / {yy_h}) - own sheet from the Heather block MNMK',
+                      '[{sheet}] YY Heather khác Solid ({yy_s} / {yy_h}) - sheet riêng từ MNMK của block Heather'),
     'solid_heather': ('내부 CBS에 Solid/Heather 블록이 둘 다 있어서 바이어 CBS 메인 시트를 Solid / Heather 2개로 만들었어요',
                       'The internal has both Solid and Heather blocks, so the buyer CBS got two main sheets: Solid / Heather',
                       'CBS nội bộ có cả Solid và Heather nên CBS buyer có 2 sheet chính: Solid / Heather'),
@@ -686,20 +695,29 @@ with tab_hist:
                 ed = st.data_editor(pd.DataFrame(recs), key='hist_ed', hide_index=True, use_container_width=True,
                                     num_rows='dynamic',
                                     column_config={'fob': st.column_config.NumberColumn(format='$%.2f'),
-                                                   'color': st.column_config.SelectboxColumn(options=['SOLID', 'HEATHER'])})
+                                                   'color': st.column_config.SelectboxColumn(
+                                                       options=sorted({'SOLID', 'HEATHER', 'PRINT', 'HEATHER PRINT'} |
+                                                                      {r_['color'] for r_ in recs}))})
                 if st.button(t('save'), type='primary'):
                     a, rp = stor.upsert(ed.to_dict('records'))
                     st.success(t('saved').format(a=a, r=rp))
+                    # show what was just saved (its season / stage) in the table below
+                    st.session_state['hist_last'] = (sorted({str(r_['season']) for r_ in ed.to_dict('records')}),
+                                                     sorted({str(r_['stage']) for r_ in ed.to_dict('records')}))
                     st.rerun()
 
     if hist.empty:
         st.info(t('empty'))
     else:
         c1, c2, c3 = st.columns([1, 1, 1])
-        seasons = sorted(hist['season'].dropna().unique(), reverse=True)
-        sel_s = c1.multiselect(t('f_season'), seasons, default=seasons[:1])
+        # newest season first by year, Fall after Spring (F28 is newer than S28 - not alphabetical)
+        _sk = lambda x: (int(x[1:3]) if str(x)[1:3].isdigit() else 0, 1 if str(x).upper().startswith('F') else 0)
+        seasons = sorted(hist['season'].dropna().unique(), key=_sk, reverse=True)
+        last_s, last_g = st.session_state.get('hist_last', ([], []))
+        sel_s = c1.multiselect(t('f_season'), seasons, default=[x for x in last_s if x in seasons] or seasons[:1])
         stages = sorted(hist[hist['season'].isin(sel_s)]['stage'].dropna().unique()) if sel_s else []
-        sel_g = c2.multiselect(t('f_stage'), stages, default=stages[-1:] if stages else [])
+        sel_g = c2.multiselect(t('f_stage'), stages,
+                               default=[x for x in last_g if x in stages] or (stages[-1:] if stages else []))
         q = c3.text_input(t('f_style'))
         view = hist[hist['season'].isin(sel_s) & hist['stage'].isin(sel_g)]
         if q:

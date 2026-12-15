@@ -82,6 +82,79 @@ def default_block_map(info, main_titles):
     return out
 
 
+def variant_mismatch(info, bmap, wsv, wf, rep):
+    """Solid and Heather (or colorway) blocks going out together: the same trim / label / packing item
+    (same material code or name) with another price, YY or CIF in one of them is flagged - usually only one
+    block was updated (Eyelet 6mm $0.069 in Solid, $0.056 in Heather)."""
+    from cbs_fill import _line_codes
+    idxs = sorted(set(bmap.values()))
+    # Solid vs Heather only - colorways carry other logos / labels on purpose
+    if len(idxs) < 2 or len({info['blocks'][i]['heather'] for i in idxs}) < 2:
+        return
+    blk = {i: [l for l in read_internal_block(wsv, info['blocks'][i]['r0'], info['blocks'][i]['r1'], wf.worksheets[0])['lines']
+               if l['key'] != 'fabric' and not l.get('lump')] for i in idxs}
+    name = lambda l: re.sub(r'[^a-z0-9]', '', (l['detail'] or l['item'] or '').lower())
+    a = idxs[0]
+    seen = set()
+    for i in idxs[1:]:
+        for l in blk[a]:
+            m = next((x for x in blk[i] if name(x) == name(l)), None)
+            if m is None:                       # by code only when one line of each block has it
+                ca = [x for x in blk[a] if _line_codes(l) and _line_codes(l) & _line_codes(x)]
+                cb = [x for x in blk[i] if _line_codes(l) and _line_codes(l) & _line_codes(x)]
+                m = cb[0] if len(ca) == 1 and len(cb) == 1 else None
+            if not m:
+                continue
+            diff = [f'{k} {l.get(k)}→{m.get(k)}' for k in ('price', 'yy', 'cif')
+                    if abs((l.get(k) or 0) - (m.get(k) or 0)) > 1e-9]
+            if diff and (l['row'], m['row']) not in seen:
+                seen.add((l['row'], m['row']))
+                rep['warnings'].append(W('variant_diff', item=(l['detail'] or l['item'])[:40], row_a=l['row'],
+                                         row_b=m['row'], diff=', '.join(diff)))
+
+
+def heather_sheets(out, layout, im, info, bmap, b0, wsv, internal, crop, rep):
+    """FlyLux: the Heather block's fabric whose YY differs from the Solid one (pocket bag RF-51/01 0.1149 vs
+    PK-42/03 0.1558) gets its own MNMK sheet from the Heather block's own pictures ('POCKET BAG (Heather)').
+    Same YY -> the Solid sheet is shared."""
+    hb = next((info['blocks'][i] for i in set(bmap.values())
+               if info['blocks'][i]['heather'] and (b0 is None or i != b0['idx'])), None)
+    if hb is None or b0 is None or b0['heather']:
+        return []
+    from internal_mnmk import read_internal_mnmk
+    lines_s = [l for l in read_internal_block(wsv, b0['r0'], b0['r1'])['lines'] if l['key'] == 'fabric']
+    lines_h_all = read_internal_block(wsv, hb['r0'], hb['r1'])['lines']
+    lines_h = [l for l in lines_h_all if l['key'] == 'fabric']
+    # the Heather block's fabric header row: most cells right of the costing with a fabric code ('#GK37601FW')
+    cand = range(max(1, hb['r0'] - 3), hb['r0'] + 4)
+    score = lambda r: sum(1 for c in wsv[r] if c.column >= 17 and re.search(r'#\s*\w*\d', str(c.value or '')))
+    top = max(cand, key=lambda r: (score(r), -abs(r - hb['r0'])))
+    imh = read_internal_mnmk(internal, wsv, lines_h_all, info['gender'], sheet_index=wsv.parent.worksheets.index(wsv),
+                             top_row=top)
+    new = []
+    for x in imh:
+        ln = x.get('_line')
+        if ln not in lines_h:
+            continue
+        k = lines_h.index(ln)
+        sl = lines_s[k] if k < len(lines_s) else None
+        if sl and sl.get('iyy') and ln.get('iyy') and abs(sl['iyy'] - ln['iyy']) <= 0.005 * sl['iyy']:
+            continue                                  # same YY as Solid -> the Solid sheet serves both
+        base = next((y['title'] for y in im if y.get('_line') is not None and sl is not None and
+                     y['_line'].get('row') == sl.get('row')), x['title'])
+        title = (base[:20] + ' (Heather)')[:31]
+        if title in out.sheetnames:
+            continue
+        after = out.sheetnames.index(base) + 1 if base in out.sheetnames else None
+        x['title'] = title
+        x['block']['style'] = info.get('style')
+        build_from_mnmk(out, layout, title, x['block'], index=after, crop=crop is not False)
+        new.append(x)
+        rep['warnings'].append(W('heather_sheet', sheet=title, yy_s=round(sl['iyy'], 4) if sl else '',
+                                 yy_h=round(ln['iyy'], 4)))
+    return new
+
+
 def colorway_name(b):
     """'COLORWAY: FROST / PINK CLAY' -> 'FROST - PINK CLAY' (valid sheet title)."""
     m = re.search(r'COLORWAY\s*:?\s*([^\n]+)', str(b.get('option') or ''), re.I)
@@ -248,6 +321,7 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
             block_map = {n_: b['idx'] for n_, b in zip(names, grp)}
             rep['warnings'].append(W('colorways', names=', '.join(names)))
     bmap = dict(default_block_map(info, [s.title for s in mains]), **(block_map or {}))
+    variant_mismatch(info, bmap, wsv, wf, rep)
     psplit = prev_split_map(prev_wb) if prev_wb else {}
 
     # ---- sketch ----
@@ -424,7 +498,10 @@ def generate(internal, internal_name, base=None, base_name='', prev=None, prev_n
                 x['block']['style'] = info.get('style')
                 build_from_mnmk(out, layout, x['title'], x['block'], crop=crop is not False)
             apply_parts(out, im, crop, rep['warnings'], info.get('style'))
+            im += heather_sheets(out, layout, im, info, bmap, b0, wsv, internal, crop, rep)
             for x in im:
+                if x['fields'].get('eff_unsure'):
+                    rep['warnings'].append(W('eff_check', sheet=x['title'], vals=x['fields']['eff_unsure']))
                 miss = [k for k in ('width', 'eff', 'gqty', 'pqty') if not x['fields'].get(k)]
                 if miss or x['ok'] is False:
                     rep['warnings'].append(W('ocr_check', sheet=x['title'], miss=', '.join(miss) or "Garment Q'ty"))
